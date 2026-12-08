@@ -3,6 +3,7 @@ require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 
 const express = require('express');
 const connectDB = require('./config/db');
+const { registerNotificationListeners } = require('./events/notificationListener');
 const requestLogger = require('./middleware/requestLogger');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
 const authRoutes = require('./routes/authRoutes');
@@ -50,6 +51,7 @@ app.use(errorHandler);
 const startServer = async () => {
   try {
     await connectDB();
+    registerNotificationListeners();
     app.listen(PORT, () => {
       console.log(`[SERVER] Listening on port ${PORT}`);
     });

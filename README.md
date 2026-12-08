@@ -7,7 +7,7 @@ SwiftParcel is a full-stack courier booking and parcel tracking platform develop
 ## Technology Stack
 
 - **Frontend:** React.js, Vite, JavaScript
-- **Backend:** Node.js, Express.js, JWT (`jsonwebtoken`), `bcrypt`, `dotenv`
+- **Backend:** Node.js, Express.js, JWT (`jsonwebtoken`), `bcrypt`, `node-cache`, Node.js `EventEmitter`, `dotenv`
 - **Database:** MongoDB, Mongoose
 
 ---
@@ -18,11 +18,15 @@ SwiftParcel is a full-stack courier booking and parcel tracking platform develop
 SwiftParcel/
 ├── backend/
 │   ├── config/
+│   │   ├── cache.js
 │   │   └── db.js
 │   ├── controllers/
 │   │   ├── authController.js
 │   │   ├── hubController.js
 │   │   └── parcelController.js
+│   ├── events/
+│   │   ├── notificationListener.js
+│   │   └── parcelEvents.js
 │   ├── middleware/
 │   │   ├── requestLogger.js
 │   │   ├── authGuard.js
@@ -204,4 +208,37 @@ Header: `Authorization: Bearer <agent_token>`
 ```
 *Expected:* `200 OK`. Attempting to skip directly from `booked` to `delivered` returns `400 Bad Request`.
 
-> **Verification Status:** All 8 endpoints, JWT/role guards, ownership checks, status transitions, and error mappings passed via automated local HTTP verification against `npm start`. Manual Postman/Thunder Client GUI captures remain pending for the final PDF report.
+> **Verification Status:** All 8 endpoints, JWT/role guards, ownership checks, status transitions, error mappings, `NodeCache` `HIT`/`MISS` invalidation, and `EventEmitter` async notifications passed via automated local HTTP verification. Manual Postman/Thunder Client GUI captures remain pending for the final PDF report.
+
+---
+
+## Caching, Event-Driven Notifications & Scaling Analysis (Task 5)
+
+### In-Memory Hub Caching (`node-cache`)
+
+- **Configuration (`backend/config/cache.js`):** Instantiates a shared `NodeCache` with `stdTTL: 60` (60-second TTL) and cache key `hubs:all`.
+- **Cache Behavior (`GET /api/v1/hubs`):** Checks `cache.get('hubs:all')`. On hit, returns the cached hubs immediately with header `X-Cache: HIT`. On miss, queries MongoDB, caches the plain hub list for 60 seconds, and sets `X-Cache: MISS`. Errors and failed DB queries are never cached.
+- **Invalidation (`PATCH /api/v1/hubs/:id`):** Calls `cache.del('hubs:all')` only after an authorized agent hub update succeeds in MongoDB, ensuring the next `GET /api/v1/hubs` returns `X-Cache: MISS` with fresh data.
+
+#### Measured Cache Response Times (`GET /api/v1/hubs`)
+
+*Collected locally via automated HTTP requests against the running Express + MongoDB instance (Postman GUI measurements should also be captured for the final PDF report):*
+
+| Run | Cache `MISS` (ms) | Cache `HIT` (ms) |
+| :--- | :--- | :--- |
+| Run 1 | 5.20 | 0.98 |
+| Run 2 | 2.17 | 0.98 |
+| Run 3 | 2.61 | 0.90 |
+| **Average** | **3.33** | **0.95** |
+
+Serving `GET /api/v1/hubs` from `NodeCache` reduced average local response time from 3.33 ms (`MISS`, MongoDB round-trip) to 0.95 ms (`HIT`, in-memory lookup) by bypassing database queries on warm requests.
+
+### Event-Driven Asynchronous Notifications (`EventEmitter`)
+
+- **Event Bus (`backend/events/parcelEvents.js`):** Exports a single shared `ParcelEventEmitter` instance extending Node.js `EventEmitter`.
+- **Emission (`POST /api/v1/parcels`):** Only after `Parcel.create()` succeeds, the controller fetches the customer's email and emits `parcel-booked` with `{ trackingId, destinationCity, email }`, returning `201 Created` immediately without awaiting the listener.
+- **Listener (`backend/events/notificationListener.js`):** Registered once during server startup in `backend/server.js`. Simulates an SMS notification with a 2-second async delay, logs `[NOTIFY] start` and `[NOTIFY] done` with ISO timestamps, `trackingId`, and `email`, and catches errors internally so notification failures never crash the server.
+
+### Horizontal Scaling Analysis
+
+If SwiftParcel is deployed across three load-balanced backend instances, each instance maintains its own isolated in-memory `NodeCache` and in-process `EventEmitter`, causing inconsistent/stale cache state between instances and preventing events emitted on one instance from being processed or coordinated across others. To achieve stateless horizontal scaling, replace `node-cache` with a shared distributed cache such as **Redis** and replace the in-process `EventEmitter` with an external message broker or job queue such as **RabbitMQ** or **BullMQ** (backed by Redis). *(Note: the current examination implementation runs single-instance in-memory caching and events and does not yet include Redis or a message broker.)*

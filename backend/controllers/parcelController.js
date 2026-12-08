@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
+const Customer = require('../models/Customer');
 const Hub = require('../models/Hub');
 const Parcel = require('../models/Parcel');
+const parcelEvents = require('../events/parcelEvents');
 const { calculateCharge } = require('../utils/charge');
 
 const STATUS_FLOW = ['booked', 'in-transit', 'out-for-delivery', 'delivered'];
@@ -46,6 +48,14 @@ const createParcel = async (req, res, next) => {
       serviceType,
       charge,
       status: 'booked',
+    });
+
+    // Fetch customer email and emit parcel-booked asynchronously without delaying HTTP 201
+    const customer = await Customer.findById(req.user.id).select('email').lean();
+    parcelEvents.emit('parcel-booked', {
+      trackingId: parcel.trackingId,
+      destinationCity: parcel.destinationCity,
+      email: customer ? customer.email : undefined,
     });
 
     return res.status(201).json({
