@@ -6,7 +6,7 @@ SwiftParcel is a full-stack courier booking and parcel tracking platform develop
 
 ## Technology Stack
 
-- **Frontend:** React.js, Vite, JavaScript
+- **Frontend:** React.js, Vite, React Router DOM, React Context API, JavaScript
 - **Backend:** Node.js, Express.js, JWT (`jsonwebtoken`), `bcrypt`, `node-cache`, Node.js `EventEmitter`, `dotenv`
 - **Database:** MongoDB, Mongoose
 
@@ -49,6 +49,28 @@ SwiftParcel/
 │   ├── package.json
 │   └── server.js
 ├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   │   ├── NavBar.jsx
+│   │   │   ├── ParcelCard.jsx
+│   │   │   └── ProtectedRoute.jsx
+│   │   ├── context/
+│   │   │   ├── AuthContext.jsx
+│   │   │   └── useAuth.js
+│   │   ├── pages/
+│   │   │   ├── AgentPanel.jsx
+│   │   │   ├── BookParcelPage.jsx
+│   │   │   ├── LoginPage.jsx
+│   │   │   └── MyParcelsPage.jsx
+│   │   ├── routes/
+│   │   │   └── AppRoutes.jsx
+│   │   ├── App.css
+│   │   ├── App.jsx
+│   │   ├── index.css
+│   │   └── main.jsx
+│   ├── index.html
+│   ├── package.json
+│   └── vite.config.js
 ├── .gitignore
 └── README.md
 ```
@@ -242,3 +264,24 @@ Serving `GET /api/v1/hubs` from `NodeCache` reduced average local response time 
 ### Horizontal Scaling Analysis
 
 If SwiftParcel is deployed across three load-balanced backend instances, each instance maintains its own isolated in-memory `NodeCache` and in-process `EventEmitter`, causing inconsistent/stale cache state between instances and preventing events emitted on one instance from being processed or coordinated across others. To achieve stateless horizontal scaling, replace `node-cache` with a shared distributed cache such as **Redis** and replace the in-process `EventEmitter` with an external message broker or job queue such as **RabbitMQ** or **BullMQ** (backed by Redis). *(Note: the current examination implementation runs single-instance in-memory caching and events and does not yet include Redis or a message broker.)*
+
+---
+
+## Frontend Architecture, Routing & State (Task 1)
+
+### Routes & Access Control
+
+| Route | Component | Access | Notes |
+| :--- | :--- | :--- | :--- |
+| `/` | `LoginPage` | Public | Controlled email/password form (API call connected in Task 2) |
+| `/book` | `BookParcelPage` | Authenticated | Redirects unauthenticated users to `/`; live render-derived charge estimate (`₹50 + ₹20 × kg`, `× 1.5` rounded for `express`) |
+| `/my-parcels` | `MyParcelsPage` | Authenticated | Renders `ParcelCard` items with client-side status filter (`All`, `booked`, `in-transit`, `out-for-delivery`, `delivered`, `cancelled`) |
+| `/agent` | `AgentPanel` | `agent` only | Lazy-loaded via `React.lazy()` + `Suspense` (`"Loading agent tools..."`); redirects non-agents to `/my-parcels` |
+
+### Key Components & State
+
+- **`AuthContext` (`frontend/src/context/AuthContext.jsx` & `useAuth.js`):** Manages `{ customer, token, role }`, `login()`, and `logout()`, with `ProtectedRoute` enforcing token and role checks centrally.
+- **`NavBar` (`frontend/src/components/NavBar.jsx`):** Uses React Router `<Link>` / `<NavLink>` for client-side navigation without full-page reloads, adapting links by authentication state and role.
+- **`ParcelCard` (`frontend/src/components/ParcelCard.jsx`):** Presentational component accepting `trackingId`, `destinationCity`, `weightKg`, `serviceType`, `status`, `charge`, and `onCancel`, rendering a colour-mapped status badge, `EXPRESS` badge (`serviceType === 'express'`), and `Cancel` button (`status === 'booked'`) calling `onCancel(trackingId)`.
+
+> **Verification Status (Frontend Task 1):** `npm run lint` (`eslint .`) passed with 0 errors/warnings and `npm run build` produced a separate `AgentPanel` chunk (`0.88 kB`). Live API integration (`Task 2`) and before/after bundle comparison measurements will be completed next.
