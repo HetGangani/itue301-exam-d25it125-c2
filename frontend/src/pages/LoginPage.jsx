@@ -1,23 +1,55 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/useAuth';
+import { loginUser } from '../services/api';
 
 export default function LoginPage() {
-  const { token, role } = useAuth();
+  const { token, role, login } = useAuth();
+  const navigate = useNavigate();
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [feedback, setFeedback] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    setError('');
 
     if (!email.trim() || !password) {
-      setFeedback('Please enter both email and password.');
+      setError('Please enter both email and password.');
       return;
     }
 
-    // Task 2 will connect this form to POST /api/v1/auth/login
-    setFeedback('Form validated. Backend login integration will be connected in Task 2.');
+    setLoading(true);
+    try {
+      const response = await loginUser({
+        email: email.trim(),
+        password,
+      });
+
+      const authData = response?.data || {};
+      const customer = authData.customer;
+      const jwtToken = authData.token;
+
+      if (!jwtToken || !customer?.role) {
+        throw new Error('Unexpected login response from server.');
+      }
+
+      login({
+        customer,
+        token: jwtToken,
+        role: customer.role,
+      });
+
+      navigate(customer.role === 'agent' ? '/agent' : '/my-parcels', {
+        replace: true,
+      });
+    } catch (err) {
+      setError(err.message || 'Unable to sign in. Please try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -43,6 +75,7 @@ export default function LoginPage() {
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
               autoComplete="email"
+              disabled={loading}
               required
             />
           </div>
@@ -56,14 +89,19 @@ export default function LoginPage() {
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Enter your password"
               autoComplete="current-password"
+              disabled={loading}
               required
             />
           </div>
 
-          {feedback && <p className="alert alert-info">{feedback}</p>}
+          {error && (
+            <p className="alert alert-error" role="alert">
+              {error}
+            </p>
+          )}
 
-          <button type="submit" className="btn btn-primary">
-            Login
+          <button type="submit" className="btn btn-primary" disabled={loading}>
+            {loading ? 'Signing in...' : 'Login'}
           </button>
         </form>
       </div>

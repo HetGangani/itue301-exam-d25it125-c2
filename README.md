@@ -64,10 +64,13 @@ SwiftParcel/
 │   │   │   └── MyParcelsPage.jsx
 │   │   ├── routes/
 │   │   │   └── AppRoutes.jsx
+│   │   ├── services/
+│   │   │   └── api.js
 │   │   ├── App.css
 │   │   ├── App.jsx
 │   │   ├── index.css
 │   │   └── main.jsx
+│   ├── .env.example
 │   ├── index.html
 │   ├── package.json
 │   └── vite.config.js
@@ -115,8 +118,11 @@ Health check endpoint: `GET http://localhost:5000/health`
 ```powershell
 cd frontend
 npm install
+Copy-Item .env.example .env
 npm run dev
 ```
+
+`frontend/.env` configures `VITE_API_URL=http://localhost:5000/api/v1` (do not commit `.env`).
 
 ---
 
@@ -273,7 +279,7 @@ If SwiftParcel is deployed across three load-balanced backend instances, each in
 
 | Route | Component | Access | Notes |
 | :--- | :--- | :--- | :--- |
-| `/` | `LoginPage` | Public | Controlled email/password form (API call connected in Task 2) |
+| `/` | `LoginPage` | Public | Controlled email/password form wired to `POST /auth/login` |
 | `/book` | `BookParcelPage` | Authenticated | Redirects unauthenticated users to `/`; live render-derived charge estimate (`₹50 + ₹20 × kg`, `× 1.5` rounded for `express`) |
 | `/my-parcels` | `MyParcelsPage` | Authenticated | Renders `ParcelCard` items with client-side status filter (`All`, `booked`, `in-transit`, `out-for-delivery`, `delivered`, `cancelled`) |
 | `/agent` | `AgentPanel` | `agent` only | Lazy-loaded via `React.lazy()` + `Suspense` (`"Loading agent tools..."`); redirects non-agents to `/my-parcels` |
@@ -284,4 +290,41 @@ If SwiftParcel is deployed across three load-balanced backend instances, each in
 - **`NavBar` (`frontend/src/components/NavBar.jsx`):** Uses React Router `<Link>` / `<NavLink>` for client-side navigation without full-page reloads, adapting links by authentication state and role.
 - **`ParcelCard` (`frontend/src/components/ParcelCard.jsx`):** Presentational component accepting `trackingId`, `destinationCity`, `weightKg`, `serviceType`, `status`, `charge`, and `onCancel`, rendering a colour-mapped status badge, `EXPRESS` badge (`serviceType === 'express'`), and `Cancel` button (`status === 'booked'`) calling `onCancel(trackingId)`.
 
-> **Verification Status (Frontend Task 1):** `npm run lint` (`eslint .`) passed with 0 errors/warnings and `npm run build` produced a separate `AgentPanel` chunk (`0.88 kB`). Live API integration (`Task 2`) and before/after bundle comparison measurements will be completed next.
+> **Verification Status (Frontend Task 1):** `npm run lint` (`eslint .`) passed with 0 errors/warnings and `npm run build` produced a separate `AgentPanel` chunk.
+
+---
+
+## Frontend API Integration & Performance Optimization (Task 2)
+
+### API Configuration & Authentication
+
+- **Environment & Client (`frontend/.env.example`, `frontend/src/services/api.js`):** Reads `VITE_API_URL` (`http://localhost:5000/api/v1`), attaches `Authorization: Bearer <token>` on authenticated calls, and triggers `onUnauthorized()` on HTTP `401`.
+- **Login Flow (`LoginPage.jsx`):** Submits credentials to `POST /auth/login`, stores `{ customer, token, role }` in `AuthContext` without logging or displaying the JWT, redirects `customer` users to `/my-parcels` and `agent` users to `/agent`, and surfaces API errors for invalid credentials.
+- **Logout & `401` Handling:** `logout()` clears React state and `localStorage` so `ProtectedRoute` redirects unauthenticated requests back to `/`. Any `401` response in `MyParcelsPage`, `BookParcelPage`, or `AgentPanel` logs the user out and redirects to `/`.
+
+### Booking, Tracking, Filtering & Cancellation
+
+- **Hub Loading & Parcel Booking (`BookParcelPage.jsx`):** Fetches hubs from `GET /hubs`, disables non-operational hubs in the dropdown, preserves the informational render-derived charge estimate, submits only `{ originHubId, destinationCity, weightKg, serviceType }` to `POST /parcels`, and displays the server-returned `trackingId` and authoritative `charge`.
+- **My Parcels & Client-Side Filtering (`MyParcelsPage.jsx`):** Fetches `GET /parcels/my` inside `useEffect()`, shows loading/empty states and `"Unable to load your parcels. Please try again."` on failure, and filters the in-memory `parcels` array client-side across `All`, `booked`, `in-transit`, `out-for-delivery`, `delivered`, and `cancelled` without issuing extra API requests.
+- **Single-Item Cancellation:** `ParcelCard` invokes `onCancel(trackingId)`, `MyParcelsPage` resolves the matching `_id` from local state, sends `PATCH /parcels/:id/cancel`, and updates only that parcel in state from the response without refetching the list.
+- **Agent Workspace (`AgentPanel.jsx`):** Remains lazy-loaded via `React.lazy()` + `Suspense` (`"Loading agent tools..."`), accessible only to `role === 'agent'`, and integrates `PATCH /hubs/:id` and `PATCH /parcels/:id/status`.
+
+### Production Bundle Size Comparison (`npm run build`)
+
+Measured on the Task 2 codebase using Vite `v8.4.2`:
+
+| Build Mode | Main JS Bundle | Main Gzip | Separate `AgentPanel` Chunk | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Before Lazy Loading** (eager import) | `274.91 kB` | `86.41 kB` | None (`0` chunks) | `AgentPanel` bundled directly into `index-*.js` |
+| **After Lazy Loading** (`React.lazy` + `Suspense`) | `273.64 kB` | `86.64 kB` | `3.36 kB` (`1.33 kB` gzip) | `AgentPanel-*.js` emitted as a separate on-demand chunk |
+
+*(Verified via bundle inspection that `AgentPanel` UI code is absent from `dist/assets/index-*.js` and isolated in `dist/assets/AgentPanel-*.js`.)*
+
+### Browser Lazy-Loading Verification (`Slow 3G`)
+
+1. Start both servers (`backend`: `npm start`, `frontend`: `npm run dev` or `npm run preview -- --port 5173`).
+2. Open Chrome DevTools → **Network** tab → set throttling to **Slow 3G** and clear logs.
+3. Log in as a customer and navigate to `/my-parcels` — confirm no `AgentPanel` chunk/module request is made.
+4. Log in as an agent and navigate to `/agent` — confirm `"Loading agent tools..."` appears briefly while `AgentPanel` downloads on demand.
+
+> **Verification Status (Task 2):** `npm run lint` (`eslint .`) passed with 0 errors/warnings, `npm run build` verified exact before/after bundle sizes, and all integrated API endpoints passed contract verification against the live backend. Interactive Chrome DevTools (`Slow 3G`) verification and screenshots remain for manual capture in your browser (automated Chrome DevTools connection was unavailable because remote debugging was not enabled in Chrome).
