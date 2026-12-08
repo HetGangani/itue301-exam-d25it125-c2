@@ -1,29 +1,207 @@
-# SwiftParcel
+# SwiftParcel – Courier Booking & Tracking System
 
-SwiftParcel is a courier booking and parcel tracking application.
+SwiftParcel is a full-stack courier booking and parcel tracking platform developed for **ITUE301: Advanced Web Development Frameworks** (CHARUSAT, Set A). It replaces manual phone booking and spreadsheet tracking with authenticated customer self-service, role-based agent updates, and structured REST APIs.
+
+---
 
 ## Technology Stack
 
-- React.js
-- Vite
-- JavaScript
-- Node.js (Backend - planned)
+- **Frontend:** React.js, Vite, JavaScript
+- **Backend:** Node.js, Express.js, JWT (`jsonwebtoken`), `bcrypt`, `dotenv`
+- **Database:** MongoDB, Mongoose
+
+---
 
 ## Project Structure
 
-- frontend: React application
-- backend: Backend application
+```text
+SwiftParcel/
+├── backend/
+│   ├── config/
+│   │   └── db.js
+│   ├── controllers/
+│   │   ├── authController.js
+│   │   ├── hubController.js
+│   │   └── parcelController.js
+│   ├── middleware/
+│   │   ├── requestLogger.js
+│   │   ├── authGuard.js
+│   │   ├── authorize.js
+│   │   ├── validateParcel.js
+│   │   └── errorHandler.js
+│   ├── models/
+│   │   ├── Customer.js
+│   │   ├── Hub.js
+│   │   └── Parcel.js
+│   ├── routes/
+│   │   ├── authRoutes.js
+│   │   ├── hubRoutes.js
+│   │   └── parcelRoutes.js
+│   ├── seed/
+│   │   └── seedData.js
+│   ├── utils/
+│   │   └── charge.js
+│   ├── .env.example
+│   ├── package.json
+│   └── server.js
+├── frontend/
+├── .gitignore
+└── README.md
+```
+
+---
 
 ## Getting Started
 
-Navigate to the frontend directory:
+### 1. MongoDB Setup
 
-    cd frontend
+1. Start MongoDB Community Server locally (`mongodb://127.0.0.1:27017`).
+2. Optionally open **MongoDB Compass** and connect to `mongodb://127.0.0.1:27017/swiftparcel` to inspect collections (`customers`, `hubs`, `parcels`).
 
-Install dependencies:
+### 2. Backend Setup
 
-    npm install
+```powershell
+cd backend
+npm install
+Copy-Item .env.example .env
+```
 
-Start development server:
+Edit `backend/.env` with your local `MONGO_URI`, `JWT_SECRET`, `PORT`, and seed agent credentials (`AGENT_EMAIL`, `AGENT_PASSWORD`). Do not commit `backend/.env`.
 
-    npm run dev
+Seed hubs and the initial agent account (idempotent):
+
+```powershell
+npm run seed
+```
+
+Start the backend server:
+
+```powershell
+npm start
+# or
+node server.js
+```
+
+Health check endpoint: `GET http://localhost:5000/health`
+
+### 3. Frontend Setup
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+---
+
+## REST API Documentation
+
+Base URL: `/api/v1`
+
+| Method | Endpoint | Auth Required | Required Role | Purpose | Success Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/auth/register` | No | Public | Register a new customer (`role` forced to `customer`) | `201` |
+| `POST` | `/api/v1/auth/login` | No | Public | Verify credentials and issue a 1-hour JWT | `200` |
+| `GET` | `/api/v1/hubs` | No | Public | List all courier hubs | `200` |
+| `PATCH` | `/api/v1/hubs/:id` | Yes (Bearer JWT) | `agent` | Toggle hub `isOperational` status | `200` |
+| `POST` | `/api/v1/parcels` | Yes (Bearer JWT) | `customer` | Book a parcel (server-computed charge & `trackingId`) | `201` |
+| `GET` | `/api/v1/parcels/my` | Yes (Bearer JWT) | `customer` | List logged-in customer's parcels (newest first) | `200` |
+| `PATCH` | `/api/v1/parcels/:id/cancel` | Yes (Bearer JWT) | `customer` (Owner) | Cancel own `booked` parcel (`403` if non-owner) | `200` |
+| `PATCH` | `/api/v1/parcels/:id/status` | Yes (Bearer JWT) | `agent` | Advance parcel to the next workflow stage | `200` |
+
+---
+
+## Authentication and Authorization
+
+- **Customer Registration (`POST /api/v1/auth/register`):** Validates `name`, `email`, and `password`, hashes passwords with `bcrypt` (10 salt rounds), ignores any client-supplied `role` by forcing `role: "customer"`, and omits password hashes from responses.
+- **Login & JWT (`POST /api/v1/auth/login`):** Explicitly queries `Customer` with `.select('+password')`, verifies the hash via `bcrypt.compare()`, and signs a JWT payload `{ id, role }` using `JWT_SECRET` with a **1-hour (`1h`)** expiry.
+- **Bearer Authentication (`authGuard`):** Extracts `Authorization: Bearer <token>`, verifies the signature and expiration, attaches `req.user = { id, role }`, and rejects missing, malformed, or expired tokens with `401`.
+- **Role-Based Authorization (`authorize`):** Checks `req.user.role` against allowed roles and returns `403` when unauthorized. Parcel cancellation additionally checks `parcel.customerId.toString() === req.user.id`.
+
+---
+
+## Middleware Pipeline
+
+Execution order in `backend/server.js`:
+
+1. **CORS Headers** — Allows `http://localhost:5173`, methods `GET, POST, PATCH, OPTIONS`, and headers `Content-Type, Authorization`.
+2. **`backend/middleware/requestLogger.js`** — Global logger using `res.on('finish')` to log `[METHOD] [PATH] [STATUS] [RESPONSE-TIME ms]`.
+3. **`express.json()`** — Parses JSON request payloads.
+4. **Route Handlers** — `authRoutes.js`, `hubRoutes.js`, and `parcelRoutes.js` (protected routes apply `authGuard`, `authorize(...)`, and `validateParcel.js` before DB operations).
+5. **`notFoundHandler` (`backend/middleware/errorHandler.js`)** — Returns JSON `404` for unknown routes.
+6. **`errorHandler` (`backend/middleware/errorHandler.js`)** — Registered last to return structured `{ success: false, message }` responses.
+
+---
+
+## Error Handling
+
+`backend/middleware/errorHandler.js` maps errors consistently without exposing stack traces:
+
+- `400 Bad Request` — Validation failures (`validateParcel`, Mongoose `ValidationError`), invalid ObjectIds (`CastError`), non-operational hubs, invalid status transitions, malformed JSON.
+- `401 Unauthorized` — Missing, invalid, or expired Bearer JWT, or invalid login credentials.
+- `403 Forbidden` — Role mismatch in `authorize(...)` or cancelling another customer's parcel.
+- `404 Not Found` — Unknown route or non-existent hub/parcel ID.
+- `409 Conflict` — MongoDB duplicate key error (`11000`, e.g., duplicate email).
+- `500 Internal Server Error` — Unexpected server errors.
+
+---
+
+## Richardson Maturity Model
+
+This API reaches **Richardson Maturity Model Level 2** because it organizes endpoints around domain-specific resource URIs (`/api/v1/hubs`, `/api/v1/parcels`) and uses standard HTTP verbs (`GET`, `POST`, `PATCH`) paired with semantically accurate HTTP status codes (`200`, `201`, `400`, `401`, `403`, `404`, `409`, `500`). It does not yet implement HATEOAS hypermedia links required for Level 3.
+
+---
+
+## API Testing
+
+### Sample Requests (Postman / Thunder Client)
+
+1. **Register Customer (`POST http://localhost:5000/api/v1/auth/register`)**
+
+```json
+{
+  "name": "Test Customer",
+  "email": "customer@example.com",
+  "password": "Customer@123",
+  "phone": "9876543210",
+  "role": "agent"
+}
+```
+*Expected:* `201 Created` with `"role": "customer"` and no `password` field. Repeating returns `409 Conflict`.
+
+2. **Login (`POST http://localhost:5000/api/v1/auth/login`)**
+
+```json
+{
+  "email": "customer@example.com",
+  "password": "Customer@123"
+}
+```
+*Expected:* `200 OK` with JWT token (for agent testing, log in using the seeded agent credentials configured in `backend/.env`).
+
+3. **Book Parcel (`POST http://localhost:5000/api/v1/parcels`)**
+
+Header: `Authorization: Bearer <customer_token>`
+
+```json
+{
+  "originHubId": "<operational_hub_id>",
+  "destinationCity": "Mumbai",
+  "weightKg": 2,
+  "serviceType": "express"
+}
+```
+*Expected:* `201 Created` with server-computed `charge: 135` and `SP...` `trackingId`.
+
+4. **Update Parcel Status (`PATCH http://localhost:5000/api/v1/parcels/:id/status`)**
+
+Header: `Authorization: Bearer <agent_token>`
+
+```json
+{
+  "status": "in-transit"
+}
+```
+*Expected:* `200 OK`. Attempting to skip directly from `booked` to `delivered` returns `400 Bad Request`.
+
+> **Verification Status:** All 8 endpoints, JWT/role guards, ownership checks, status transitions, and error mappings passed via automated local HTTP verification against `npm start`. Manual Postman/Thunder Client GUI captures remain pending for the final PDF report.
